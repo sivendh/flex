@@ -1,0 +1,26 @@
+# Compiled binaries and test outputs
+/flex
+*.exe
+*.out
+*.test
+coverage.*
+
+# Local cover images and audio media
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.avif
+*.gif
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.wav
+
+# Editor / OS files
+.DS_Store
+*.swp
+*.swo
+*~
