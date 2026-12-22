@@ -1,0 +1,162 @@
+package main
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"strings"
+	"testing"
+)
+
+func makeTestCover() *CoverImage {
+	img := image.NewRGBA(image.Rect(0, 0, 120, 80))
+	for y := 0; y < 80; y++ {
+		for x := 0; x < 120; x++ {
+			dx := float64(x - 80)
+			dy := float64(y - 50)
+			if dx*dx+dy*dy < 16*16 {
+				img.SetRGBA(x, y, color.RGBA{90, 240, 40, 255}) // neon green sphere
+			} else if math.Abs(float64(x)-float64(y)*1.2-10) < 3 {
+				img.SetRGBA(x, y, color.RGBA{250, 40, 80, 255}) // red streak
+			} else {
+				stripe := uint8(100 + 100*math.Sin(float64(x+y)*0.5))
+				img.SetRGBA(x, y, color.RGBA{stripe / 2, stripe / 3, stripe, 255})
+			}
+		}
+	}
+	fx, fy := FindFocalPoint(img)
+	return &CoverImage{
+		Img:     img,
+		SrcW:    120,
+		SrcH:    80,
+		Palette: ExtractPalette(img, 5),
+		FocalX:  fx,
+		FocalY:  fy,
+		Track:   TrackInfo{Title: "Test Track", Artist: "Test Artist"},
+	}
+}
+
+func TestComputeViewportFitAndFill(t *testing.T) {
+	cx, cy, cw, ch, dw, dh := ComputeViewport(4096, 2731, 100, 30, 0.5, false)
+	if cx != 0 || cy != 0 || cw != 4096 || ch != 2731 {
+		t.Fatalf("fit mode should not crop, got (%d,%d,%d,%d)", cx, cy, cw, ch)
+	}
+	if dw > 100 || dh > 30 || dw < 1 || dh < 1 {
+		t.Fatalf("fit dimensions out of bounds: %dx%d", dw, dh)
+	}
+	cx, cy, cw, ch, dw, dh = ComputeViewport(4096, 2731, 100, 30, 0.5, true)
+	if dw != 100 || dh != 30 {
+		t.Fatalf("fill mode must match terminal size, got %dx%d", dw, dh)
+	}
+	if cw <= 0 || ch <= 0 || cx < 0 || cy < 0 || cx+cw > 4096 || cy+ch > 2731 {
+		t.Fatalf("fill crop out of bounds: (%d,%d,%d,%d)", cx, cy, cw, ch)
+	}
+}
+
+func TestFFTDetectsSineTone(t *testing.T) {
+	buf := make([]complex128, fftSize)
+	const freq = 440.0
+	for i := 0; i < fftSize; i++ {
+		buf[i] = complex(math.Sin(2.0*math.Pi*freq*float64(i)/sampleRate), 0)
+	}
+	fftInPlace(buf)
+	peakBin := 0
+	peakMag := 0.0
+	for i := 1; i < fftSize/2; i++ {
+		mag := math.Hypot(real(buf[i]), imag(buf[i]))
+		if mag > peakMag {
+			peakMag = mag
+			peakBin = i
+		}
+	}
+	gotFreq := float64(peakBin) * sampleRate / fftSize
+	if math.Abs(gotFreq-freq) > 50 {
+		t.Fatalf("expected peak near %.0f Hz, got %.1f Hz (bin %d)", freq, gotFreq, peakBin)
+	}
+}
+
+func TestAllModesAndFXRenderNonEmpty(t *testing.T) {
+	cover := makeTestCover()
+	if len(cover.Palette) != 5 {
+		t.Fatalf("expected 5 palette colors, got %d", len(cover.Palette))
+	}
+	if cover.FocalX < 0.45 || cover.FocalX > 0.85 {
+		t.Fatalf("expected focal point near green sphere (~0.67), got (%.2f, %.2f)", cover.FocalX, cover.FocalY)
+	}
+
+	r := NewRenderer(cover)
+	synth := NewSynthSource(118, 32)
+	state := synth.Update(0.75, 0.033, 32)
+
+	for m := RenderMode(0); m < modeCount; m++ {
+		for fx := FXMode(0); fx < fxCount; fx++ {
+			for sp := SpectrumMode(0); sp < specCount; sp++ {
+				cfg := RenderConfig{
+					Mode:       m,
+					FX:         fx,
+					Spectrum:   sp,
+					Theme:      ThemeCover,
+					ShowHUD:    true,
+					Contrast:   1.15,
+					Saturation: 1.25,
+					Gamma:      0.9,
+					CellAspect: 0.5,
+				}
+				out := r.Render(60, 22, 0.75, state, cfg, false)
+				if len(out) == 0 {
+					t.Fatalf("empty render for mode=%s fx=%s spec=%s", m, fx, sp)
+				}
+				if m == ModeMono && strings.Contains(string(out), "\x1b[48;2;") {
+					t.Fatalf("mono mode should not emit background color escapes")
+				}
+			}
+		}
+	}
+}
+
+func TestLoadRealCoverImage(t *testing.T) {
+	cover, err := LoadCover("cover.jpg")
+	if err != nil {
+		t.Skipf("cover image not present: %v", err)
+	}
+	if cover.SrcW != 1600 || cover.SrcH != 1600 {
+		t.Fatalf("unexpected dimensions: %dx%d", cover.SrcW, cover.SrcH)
+	}
+	if len(cover.Palette) != 5 {
+		t.Fatalf("expected 5 palette entries, got %d", len(cover.Palette))
+	}
+	r := NewRenderer(cover)
+	synth := NewSynthSource(118, 40)
+	state := synth.Update(0.5, 0.033, 40)
+
+	// Side-by-side layout renders cleanly in quad mode.
+	out := r.Render(120, 32, 0.5, state, RenderConfig{
+		Mode:       ModeQuad,
+		Layout:     LayoutAuto,
+		FX:         FXRipple,
+		Spectrum:   SpecBars,
+		ShowHUD:    true,
+		Contrast:   1.18,
+		Saturation: 1.32,
+		Gamma:      1.06,
+		CellAspect: 0.5,
+	}, true)
+	if !strings.Contains(string(out), "\x1b[?2026h") || !strings.Contains(string(out), "\x1b[?2026l") {
+		t.Fatal("interactive frame missing synchronized output markers")
+	}
+
+	// HD Kitty frame encodes valid PNG RGBA buffer.
+	hdImg := r.RenderHDFrame(120, 32, 0.5, state, RenderConfig{
+		Mode:       ModeHD,
+		Layout:     LayoutAuto,
+		FX:         FXRipple,
+		Spectrum:   SpecBars,
+		Contrast:   1.18,
+		Saturation: 1.32,
+		Gamma:      1.06,
+		CellAspect: 0.5,
+	})
+	if hdImg.Bounds().Dx() < 120 || hdImg.Bounds().Dy() < 120 {
+		t.Fatalf("HD frame unexpectedly small: %dx%d", hdImg.Bounds().Dx(), hdImg.Bounds().Dy())
+	}
+}
