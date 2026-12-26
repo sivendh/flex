@@ -48,7 +48,7 @@ install -Dm755 flex ~/.local/bin/flex
 ## Run
 
 ```bash
-./flex                                 # auto-loads first image/audio in current folder; auto-picks hd or quad
+./flex                                 # auto-loads first image/audio; auto-picks hd/quad & best fx
 ./flex path/to/cover.jpg               # open a specific cover image
 ./flex path/to/art.webp                # WebP/AVIF/GIF decoded via ffmpeg
 ./flex path/to/song.mp3                # play audio + extract embedded art & metadata
@@ -67,7 +67,7 @@ install -Dm755 flex ~/.local/bin/flex
 |---|---|---|
 | `-mode` | `auto` | `auto`, `hd`, `quad`, `braille`, `halfblock`, `color-ascii`, `flow-ascii`, `mono` |
 | `-layout` | `auto` | `auto` (side-by-side on wide terminals), `side`, `bottom` |
-| `-fx` | `ripple` | `ripple`, `swirl`, `wave`, `kaleido`, `glitch`, `shatter`, `pixelate`, `chroma`, `shimmer`, `pulse`, `scanline`, `still` |
+| `-fx` | `auto` | `auto` (picked from cover analysis stats), `ripple`, `flow`, `contours`, `accent`, `relief`, `swirl`, `wave`, `kaleido`, `glitch`, `shatter`, `pixelate`, `chroma`, `shimmer`, `pulse`, `scanline`, `still` |
 | `-fx-strength` | `1.0` | Effect intensity multiplier (`0.25`–`2.0`) |
 | `-fx-cycle` | `0` (off) | Auto-cycle animated effects every `N` seconds (toggle with `a`) |
 | `-spec` | `bars` | `bars`, `mirror`, `wave`, `off` |
@@ -91,7 +91,7 @@ install -Dm755 flex ~/.local/bin/flex
 
 - `m` or `1`–`7`: switch render mode (`1` hd, `2` quad, `3` braille, `4` halfblock, `5` color-ascii, `6` flow-ascii, `7` mono)
 - `v`: cycle layout (`auto`, `side`, `bottom`)
-- `e` / `E`: cycle animation effect forward / backward (12 effects: `ripple`, `swirl`, `wave`, `kaleido`, `glitch`, `shatter`, `pixelate`, `chroma`, `shimmer`, `pulse`, `scanline`, `still`)
+- `e` / `E`: cycle animation effect forward / backward (16 effects: `ripple`, `flow`, `contours`, `accent`, `relief`, `swirl`, `wave`, `kaleido`, `glitch`, `shatter`, `pixelate`, `chroma`, `shimmer`, `pulse`, `scanline`, `still`)
 - `a`: toggle auto-cycling through animated effects (every 6s by default, or `-fx-cycle N`)
 - `[` / `]`: decrease / increase effect intensity (`0.25`–`2.0`)
 - `s`: cycle spectrum style (`bars`, `mirror`, `wave`, `off`)

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"math"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -192,6 +195,10 @@ func TestFXHelpersAndAliases(t *testing.T) {
 	}
 	cases := map[string]FXMode{
 		"ripple": FXRipple, "circle": FXRipple,
+		"flow": FXFlow, "flow-field": FXFlow, "stream": FXFlow, "paint": FXFlow,
+		"contours": FXContours, "edges": FXContours, "ridge": FXContours, "ridges": FXContours, "neon-edges": FXContours,
+		"accent": FXAccent, "mask": FXAccent, "hue": FXAccent, "selective": FXAccent, "highlight": FXAccent,
+		"relief": FXRelief, "depth": FXRelief, "parallax": FXRelief, "3d": FXRelief,
 		"swirl": FXSwirl, "vortex": FXSwirl,
 		"wave": FXWave, "liquid": FXWave,
 		"kaleido": FXKaleido, "mirror": FXKaleido,
@@ -207,5 +214,104 @@ func TestFXHelpersAndAliases(t *testing.T) {
 		if !ok || got != want {
 			t.Fatalf("ParseFXMode(%q) = (%v, %v), want (%v, true)", name, got, ok, want)
 		}
+	}
+	// "auto" is resolved at the CLI layer in main.go via CoverImage.SuggestFXName(), not by ParseFXMode.
+	if got, ok := ParseFXMode("auto"); ok || got != FXRipple {
+		t.Fatalf("ParseFXMode(%q) = (%v, %v), want (FXRipple, false)", "auto", got, ok)
+	}
+}
+
+func TestSampleAnalysisNilAndMismatched(t *testing.T) {
+	checkZero := func(name string, fb *FrameBuffer) {
+		t.Helper()
+		fx, fy, ac, dp := sampleAnalysis(fb, 0.5, 0.5)
+		if fx != 0 || fy != 0 || ac != 0 || dp != 0 {
+			t.Fatalf("%s: sampleAnalysis = (%v, %v, %v, %v), want all 0", name, fx, fy, ac, dp)
+		}
+	}
+
+	checkZero("nil buffer", nil)
+	checkZero("zero dims", &FrameBuffer{W: 0, H: 0})
+	checkZero("nil slices", &FrameBuffer{W: 2, H: 2})
+	checkZero("short slices", &FrameBuffer{
+		W: 2, H: 2,
+		FlowX:  make([]float32, 3),
+		FlowY:  make([]float32, 4),
+		Accent: make([]float32, 2),
+		Depth:  make([]float32, 5),
+	})
+	checkZero("FlowY mismatched", &FrameBuffer{
+		W: 2, H: 2,
+		FlowX: []float32{1, 1, 1, 1},
+		FlowY: []float32{1, 1, 1},
+	})
+
+	// Valid subset: only Accent matches W*H, FlowX/FlowY/Depth mismatched -> zeros for invalid maps, interpolated Accent.
+	partial := &FrameBuffer{
+		W: 2, H: 2,
+		FlowX:  []float32{1},
+		FlowY:  []float32{1},
+		Accent: []float32{0.0, 0.4, 0.6, 1.0},
+		Depth:  []float32{1, 2},
+	}
+	fx, fy, ac, dp := sampleAnalysis(partial, 0.5, 0.5)
+	if fx != 0 || fy != 0 || dp != 0 {
+		t.Fatalf("partial invalid channels should be 0, got flow=(%v,%v) depth=%v", fx, fy, dp)
+	}
+	if math.Abs(float64(ac-0.5)) > 1e-5 {
+		t.Fatalf("partial accent bilinear center = %v, want 0.5", ac)
+	}
+
+	// Full valid 2x2 bilinear interpolation and edge clamping.
+	full := &FrameBuffer{
+		W: 2, H: 2,
+		FlowX:  []float32{-1.0, 1.0, -1.0, 1.0},
+		FlowY:  []float32{0.0, 0.0, 0.8, 0.8},
+		Accent: []float32{0.2, 0.6, 0.2, 0.6},
+		Depth:  []float32{0.0, 0.0, 1.0, 1.0},
+	}
+	fx, fy, ac, dp = sampleAnalysis(full, 0.25, 0.5)
+	if math.Abs(float64(fx-(-0.5))) > 1e-5 || math.Abs(float64(fy-0.4)) > 1e-5 ||
+		math.Abs(float64(ac-0.3)) > 1e-5 || math.Abs(float64(dp-0.5)) > 1e-5 {
+		t.Fatalf("full bilinear sample got (%v,%v,%v,%v), want (-0.5,0.4,0.3,0.5)", fx, fy, ac, dp)
+	}
+	fx, fy, ac, dp = sampleAnalysis(full, -2.0, 3.0)
+	if math.Abs(float64(fx-(-1.0))) > 1e-5 || math.Abs(float64(fy-0.8)) > 1e-5 ||
+		math.Abs(float64(ac-0.2)) > 1e-5 || math.Abs(float64(dp-1.0)) > 1e-5 {
+		t.Fatalf("clamped sample got (%v,%v,%v,%v), want (-1.0,0.8,0.2,1.0)", fx, fy, ac, dp)
+	}
+}
+
+func TestCLIStaticFXAuto(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "flex")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+
+	autoCmd := exec.Command(bin, "-static", "-width", "80", "-height", "28", "-mode", "quad", "-fx", "auto")
+	autoOut, err := autoCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("flex -fx auto failed: %v\n%s", err, autoOut)
+	}
+	if len(autoOut) == 0 {
+		t.Fatal("flex -fx auto produced empty output")
+	}
+
+	cover, err := LoadCover("cover.jpg")
+	if err != nil {
+		t.Skipf("cover.jpg not present for auto-match check: %v", err)
+	}
+	wantFX := cover.SuggestFXName()
+	if !strings.Contains(string(autoOut), "["+wantFX+"]") {
+		t.Fatalf("HUD output for -fx auto missing expected [%s]", wantFX)
+	}
+	wantCmd := exec.Command(bin, "-static", "-width", "80", "-height", "28", "-mode", "quad", "-fx", wantFX, "cover.jpg")
+	wantOut, err := wantCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("flex -fx %s failed: %v\n%s", wantFX, err, wantOut)
+	}
+	if !bytes.Equal(autoOut, wantOut) {
+		t.Fatalf("flex -fx auto output differs from explicit -fx %s", wantFX)
 	}
 }

@@ -104,6 +104,10 @@ type FXMode int
 
 const (
 	FXRipple FXMode = iota
+	FXFlow
+	FXContours
+	FXAccent
+	FXRelief
 	FXSwirl
 	FXWave
 	FXKaleido
@@ -122,6 +126,14 @@ func (f FXMode) String() string {
 	switch f {
 	case FXRipple:
 		return "ripple"
+	case FXFlow:
+		return "flow"
+	case FXContours:
+		return "contours"
+	case FXAccent:
+		return "accent"
+	case FXRelief:
+		return "relief"
 	case FXSwirl:
 		return "swirl"
 	case FXWave:
@@ -153,6 +165,14 @@ func ParseFXMode(s string) (FXMode, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "ripple", "circle", "ring", "rings":
 		return FXRipple, true
+	case "flow", "flow-field", "stream", "paint":
+		return FXFlow, true
+	case "contours", "edges", "ridge", "ridges", "neon-edges":
+		return FXContours, true
+	case "accent", "mask", "hue", "selective", "highlight":
+		return FXAccent, true
+	case "relief", "depth", "parallax", "3d":
+		return FXRelief, true
 	case "swirl", "vortex", "spiral", "whirl", "twist":
 		return FXSwirl, true
 	case "wave", "waves", "liquid", "silk", "ocean":
@@ -331,13 +351,13 @@ type Renderer struct {
 	focalCropY float32
 	fb         *FrameBuffer
 
-	wasHD   bool
-	hdImg   *image.RGBA
-	hdEnc   png.Encoder
-	pngBuf  bytes.Buffer
-	b64Buf  []byte
-	buf     bytes.Buffer
-	num     [24]byte
+	wasHD  bool
+	hdImg  *image.RGBA
+	hdEnc  png.Encoder
+	pngBuf bytes.Buffer
+	b64Buf []byte
+	buf    bytes.Buffer
+	num    [24]byte
 }
 
 func NewRenderer(cover *CoverImage) *Renderer {
@@ -548,9 +568,10 @@ func (r *Renderer) Render(cols, rows int, t float64, audio AudioState, cfg Rende
 	r.ensureLayout(cols, rows, cfg)
 	r.buf.Reset()
 
+	prevHD := r.wasHD
 	if interactive {
 		r.buf.WriteString("\x1b[?2026h\x1b[0m")
-		if r.wasHD && cfg.Mode != ModeHD {
+		if prevHD && cfg.Mode != ModeHD {
 			// Clear previous Kitty image immediately when switching to a text renderer.
 			r.buf.WriteString("\x1b_Ga=d,d=A,q=2\x1b\\")
 		}
@@ -564,7 +585,7 @@ func (r *Renderer) Render(cols, rows int, t float64, audio AudioState, cfg Rende
 	rampRunes := []rune(ramp)
 
 	if cfg.Mode == ModeHD && interactive {
-		if !r.wasHD {
+		if !prevHD {
 			// Freshly entered HD mode: clear old text characters once behind the image.
 			for row := 0; row < rows; row++ {
 				r.moveCursor(row+1, 1)
@@ -760,6 +781,7 @@ func (r *Renderer) sampleFX(u, v float32, t float64, audio AudioState, cfg Rende
 	chromaSplit := float32(0)
 	chromaDirX, chromaDirY := float32(1.0), float32(0.0)
 	crtDark := float32(1.0)
+	reliefCamX, reliefCamY := float32(0), float32(0)
 
 	switch fx {
 	case FXRipple:
@@ -773,6 +795,61 @@ func (r *Renderer) sampleFX(u, v float32, t float64, audio AudioState, cfg Rende
 			sv -= ny * wave * amp
 		}
 		glow = ((wave*0.5+0.5)*falloff*(0.07+0.13*beat+0.08*bass) - 0.03*falloff) * str
+
+	case FXFlow:
+		// Smoothly advect pixels along the cover's extracted edge-tangent vector field.
+		useMirror = true
+		flowX, flowY, _, depth := sampleAnalysis(fb, u, v)
+		flowMag := clamp01(float32(math.Sqrt(float64(flowX*flowX + flowY*flowY))))
+		wave1 := float32(math.Sin(t*1.85 + float64(dist*8.0+depth*2.2)))
+		wave2 := float32(math.Cos(t*2.9 - float64(u*6.5-v*5.2)))
+		phase := 0.65*wave1 + 0.35*wave2
+		step := (0.032 + 0.044*bass + 0.030*beat) * phase * str
+		// Midpoint sample keeps curved contours flowing silkily instead of shearing linearly.
+		mx := mirror01(u - (flowX/screenAspect)*step*0.5)
+		my := mirror01(v - flowY*step*0.5)
+		mfx, mfy, _, _ := sampleAnalysis(fb, mx, my)
+		mMag := clamp01(float32(math.Sqrt(float64(mfx*mfx + mfy*mfy))))
+		if mMag > 0.05 {
+			flowX = 0.45*flowX + 0.55*mfx
+			flowY = 0.45*flowY + 0.55*mfy
+			flowMag = 0.45*flowMag + 0.55*mMag
+		}
+		su = u - (flowX/screenAspect)*step
+		sv = v - flowY*step
+		crest := wave1*0.5 + 0.5
+		glow = flowMag * crest * (0.05 + 0.08*mid + 0.07*beat) * str
+		tintMix := flowMag * crest * (0.08 + 0.12*beat) * str
+		pal := r.paletteGradient(clamp01(0.5+0.5*wave2), 0.85)
+		tint.R = pal.R * tintMix
+		tint.G = pal.G * tintMix
+		tint.B = pal.B * tintMix
+
+	case FXContours:
+		// Anchor geometry so extracted edge contours stay razor sharp; lighting happens post-sample.
+
+	case FXAccent:
+		// Selective vivid accent highlight, hue-shift, and bloom happen post-sample using FrameBuffer.Accent.
+
+	case FXRelief:
+		// Treat smoothed pseudo-depth heightmap as parallax relief driven by an orbiting camera tilt.
+		useMirror = true
+		camX := float32(math.Cos(t*0.95))*0.75 + float32(math.Sin(t*0.43))*0.25
+		camY := float32(math.Sin(t*0.72))*0.65 + float32(math.Cos(t*0.31))*0.20
+		pAmp := (0.026 + 0.030*bass + 0.026*beat) * str
+		_, _, _, d0 := sampleAnalysis(fb, u, v)
+		h0 := d0 - 0.35
+		u1 := mirror01(u - (camX/screenAspect)*h0*pAmp*0.55)
+		v1 := mirror01(v - camY*h0*pAmp*0.55)
+		_, _, _, d1 := sampleAnalysis(fb, u1, v1)
+		h := 0.35*h0 + 0.65*(d1-0.35)
+		su = u - (camX/screenAspect)*h*pAmp
+		sv = v - camY*h*pAmp
+		punch := float32(1.0) - (0.035*bass+0.045*beat)*(0.4+0.6*d1)*str
+		su = r.focalCropX + (su-r.focalCropX)*punch
+		sv = r.focalCropY + (sv-r.focalCropY)*punch
+		reliefCamX = camX
+		reliefCamY = camY
 
 	case FXSwirl:
 		// Oscillating psychedelic whirlpool twist centered between image center and focal point.
@@ -957,6 +1034,129 @@ func (r *Renderer) sampleFX(u, v float32, t float64, audio AudioState, cfg Rende
 
 	c, gx, gy, mag = sampleBilinear(fb, su, sv)
 
+	switch fx {
+	case FXContours:
+		// Compress Sobel magnitude so subtle ribbons and diagonal streaks stay crisp without blowing out highlights.
+		edge := clamp01((float32(math.Sqrt(float64(clamp01(mag)))) - 0.16) / 0.50)
+		edge = edge * edge * (3.0 - 2.0*edge)
+		dimAmt := clamp01((0.46 + 0.14*bass) * str)
+		if dimAmt > 0.72 {
+			dimAmt = 0.72
+		}
+		interior := 1.0 - dimAmt*(1.0-edge)
+		c.R *= interior
+		c.G *= interior
+		c.B *= interior
+		angle := float32(math.Atan2(float64(gy), float64(gx)))
+		waveA := float32(0.5 + 0.5*math.Sin(float64(u*10.0+v*7.0)-t*4.2+float64(angle*1.2)))
+		waveB := float32(0.5 + 0.5*math.Cos(float64(dist*18.0)-t*3.1))
+		pulse := 0.35 + 0.65*(0.6*waveA+0.4*waveB)
+		palPos := float32(math.Mod(float64(u*0.7+v*0.5)+t*0.18+float64(dist*0.4), 1.0))
+		if palPos < 0 {
+			palPos += 1.0
+		}
+		neon := r.paletteGradient(palPos, 0.78+0.45*beat+0.25*treb)
+		// Soft-shoulder neon blend keeps vivid hue on bright edges instead of clipping white.
+		mixAmt := clamp01(edge * pulse * (0.62 + 0.36*beat + 0.22*mid) * str)
+		c.R = clamp01(c.R*(1.0-mixAmt*0.35) + neon.R*mixAmt*(1.0-c.R*0.45))
+		c.G = clamp01(c.G*(1.0-mixAmt*0.35) + neon.G*mixAmt*(1.0-c.G*0.45))
+		c.B = clamp01(c.B*(1.0-mixAmt*0.35) + neon.B*mixAmt*(1.0-c.B*0.45))
+
+	case FXAccent:
+		_, _, mask, _ := sampleAnalysis(fb, su, sv)
+		bOff := float32(0.016+0.012*beat) * str
+		_, _, mL, _ := sampleAnalysis(fb, su-bOff/screenAspect, sv)
+		_, _, mR, _ := sampleAnalysis(fb, su+bOff/screenAspect, sv)
+		_, _, mU, _ := sampleAnalysis(fb, su, sv-bOff)
+		_, _, mD, _ := sampleAnalysis(fb, su, sv+bOff)
+		halo := (mL + mR + mU + mD) * 0.25
+		bloom := clamp01(halo - mask*0.35)
+
+		// Sample neighboring accent color so each ribbon keeps its own hue (crimson stays ruby, gold stays gold).
+		hR, _, _, _ := sampleBilinear(fb, mirror01(su+bOff/screenAspect), sv)
+		hL, _, _, _ := sampleBilinear(fb, mirror01(su-bOff/screenAspect), sv)
+		hU, _, _, _ := sampleBilinear(fb, su, mirror01(sv-bOff))
+		hD, _, _, _ := sampleBilinear(fb, su, mirror01(sv+bOff))
+		mSum := mL + mR + mU + mD
+		var localAC RGB
+		if mSum > 0.01 {
+			localAC = RGB{
+				R: (hL.R*mL + hR.R*mR + hU.R*mU + hD.R*mD) / mSum,
+				G: (hL.G*mL + hR.G*mR + hU.G*mU + hD.G*mD) / mSum,
+				B: (hL.B*mL + hR.B*mR + hU.B*mU + hD.B*mD) / mSum,
+			}
+		}
+
+		bgFade := clamp01((0.32 + 0.14*bass) * str)
+		if bgFade > 0.58 {
+			bgFade = 0.58
+		}
+		bgScale := 1.0 - bgFade*(1.0-mask)
+		lumBase := 0.2126*c.R + 0.7152*c.G + 0.0722*c.B
+		desat := clamp01((1.0 - mask) * 0.42 * str)
+		c.R = (lumBase + (c.R-lumBase)*(1.0-desat)) * bgScale
+		c.G = (lumBase + (c.G-lumBase)*(1.0-desat)) * bgScale
+		c.B = (lumBase + (c.B-lumBase)*(1.0-desat)) * bgScale
+
+		ac := r.Cover.AccentColor
+		if ac.R+ac.G+ac.B < 0.05 {
+			ac = r.paletteGradient(0.5, 1.0)
+		}
+		if mSum > 0.01 {
+			ac = RGB{
+				R: localAC.R*0.72 + ac.R*0.28,
+				G: localAC.G*0.72 + ac.G*0.28,
+				B: localAC.B*0.72 + ac.B*0.28,
+			}
+		}
+		if mask > 0.01 {
+			hueAmt := float32(0.32*math.Sin(t*2.4+float64(u*3.5+v*2.5))) * mask * (0.55 + 0.65*mid + 0.45*beat) * str
+			c = rotateHueRGB(c, hueAmt)
+			shimmer := float32(0.5 + 0.5*math.Sin(t*3.8-float64(dist*9.0)))
+			lift := mask * (0.30 + 0.52*beat + 0.26*bass + 0.16*shimmer) * str
+			c.R = clamp01(c.R*(1.0+lift*0.65) + ac.R*lift*0.14)
+			c.G = clamp01(c.G*(1.0+lift*0.65) + ac.G*lift*0.14)
+			c.B = clamp01(c.B*(1.0+lift*0.65) + ac.B*lift*0.14)
+		}
+		if bloom > 0.005 {
+			bloomGain := bloom * (0.36 + 0.56*beat + 0.26*bass) * str
+			c.R = clamp01(c.R + ac.R*bloomGain)
+			c.G = clamp01(c.G + ac.G*bloomGain)
+			c.B = clamp01(c.B + ac.B*bloomGain)
+		}
+
+	case FXRelief:
+		stepU := float32(0.014) / screenAspect
+		stepV := float32(0.014)
+		_, _, _, dC := sampleAnalysis(fb, su, sv)
+		_, _, _, dL := sampleAnalysis(fb, mirror01(su-stepU), sv)
+		_, _, _, dR := sampleAnalysis(fb, mirror01(su+stepU), sv)
+		_, _, _, dU := sampleAnalysis(fb, su, mirror01(sv-stepV))
+		_, _, _, dD := sampleAnalysis(fb, su, mirror01(sv+stepV))
+		nx := (dL - dR) * 10.0
+		ny := (dU - dD) * 10.0
+		nz := float32(1.0)
+		invLen := float32(1.0 / math.Sqrt(float64(nx*nx+ny*ny+nz*nz)))
+		nx *= invLen
+		ny *= invLen
+		nz *= invLen
+		lx := reliefCamX*0.65 + 0.35
+		ly := reliefCamY*0.65 - 0.35
+		lz := float32(0.72)
+		lInv := float32(1.0 / math.Sqrt(float64(lx*lx+ly*ly+lz*lz)))
+		dot := nx*(lx*lInv) + ny*(ly*lInv) + nz*(lz*lInv)
+		rim := float32(math.Sqrt(float64(clamp01(1.0 - nz*nz))))
+		// Center depth shading around mid-depth so shadows stay deep and highlights keep crisp modeling.
+		shade := 0.90 + 0.44*(dC-0.5) + 0.34*(dot-0.72)*str
+		if shade < 0.52 {
+			shade = 0.52
+		}
+		rimGlow := rim * (0.11 + 0.17*beat + 0.08*mid) * clamp01(0.4+dot) * str
+		c.R = clamp01(c.R*shade + rimGlow*0.85*(1.0-c.R*0.4))
+		c.G = clamp01(c.G*shade + rimGlow*0.88*(1.0-c.G*0.4))
+		c.B = clamp01(c.B*shade + rimGlow*0.95*(1.0-c.B*0.4))
+	}
+
 	if chromaSplit > 0 {
 		ru, rv := su-chromaDirX*chromaSplit, sv-chromaDirY*chromaSplit
 		bu, bv := su+chromaDirX*chromaSplit, sv+chromaDirY*chromaSplit
@@ -1026,6 +1226,21 @@ func minFloat(a, b float32) float32 {
 		return a
 	}
 	return b
+}
+
+// rotateHueRGB rotates c around the neutral gray axis by radians using Rodrigues' formula.
+func rotateHueRGB(c RGB, rad float32) RGB {
+	cosA := float32(math.Cos(float64(rad)))
+	sinA := float32(math.Sin(float64(rad)))
+	const k = float32(0.57735027) // 1/sqrt(3)
+	m00 := cosA + (1-cosA)/3
+	m01 := (1-cosA)/3 - k*sinA
+	m02 := (1-cosA)/3 + k*sinA
+	return RGB{
+		R: clamp01(c.R*m00 + c.G*m01 + c.B*m02),
+		G: clamp01(c.R*m02 + c.G*m00 + c.B*m01),
+		B: clamp01(c.R*m01 + c.G*m02 + c.B*m00),
+	}
 }
 
 func (r *Renderer) gradeColor(c RGB, t float64, cfg RenderConfig) RGB {
@@ -1857,8 +2072,8 @@ func sampleBilinear(fb *FrameBuffer, u, v float32) (RGB, float32, float32, float
 	if fb == nil || fb.W == 0 || fb.H == 0 {
 		return RGB{}, 0, 0, 0
 	}
-	fx := clamp01(u)*float32(fb.W-1)
-	fy := clamp01(v)*float32(fb.H-1)
+	fx := clamp01(u) * float32(fb.W-1)
+	fy := clamp01(v) * float32(fb.H-1)
 	x0 := int(fx)
 	y0 := int(fy)
 	x1 := x0 + 1
@@ -1890,6 +2105,57 @@ func sampleBilinear(fb *FrameBuffer, u, v float32) (RGB, float32, float32, float
 	gy := fb.Gy[i00]*w00 + fb.Gy[i10]*w10 + fb.Gy[i01]*w01 + fb.Gy[i11]*w11
 	mag := fb.Mag[i00]*w00 + fb.Mag[i10]*w10 + fb.Mag[i01]*w01 + fb.Mag[i11]*w11
 	return c, gx, gy, mag
+}
+
+// sampleAnalysis bilinearly interpolates image-extracted tangent flow, vivid accent mask,
+// and pseudo-depth heightmap at normalized coords (u, v). Returns zeros safely when a slice
+// is missing or does not match fb.W*fb.H.
+func sampleAnalysis(fb *FrameBuffer, u, v float32) (flowX, flowY, accent, depth float32) {
+	if fb == nil || fb.W == 0 || fb.H == 0 {
+		return 0, 0, 0, 0
+	}
+	n := fb.W * fb.H
+	hasFlow := len(fb.FlowX) == n && len(fb.FlowY) == n
+	hasAccent := len(fb.Accent) == n
+	hasDepth := len(fb.Depth) == n
+	if !hasFlow && !hasAccent && !hasDepth {
+		return 0, 0, 0, 0
+	}
+	fx := clamp01(u) * float32(fb.W-1)
+	fy := clamp01(v) * float32(fb.H-1)
+	x0 := int(fx)
+	y0 := int(fy)
+	x1 := x0 + 1
+	y1 := y0 + 1
+	if x1 >= fb.W {
+		x1 = fb.W - 1
+	}
+	if y1 >= fb.H {
+		y1 = fb.H - 1
+	}
+	tx := fx - float32(x0)
+	ty := fy - float32(y0)
+	w00 := (1 - tx) * (1 - ty)
+	w10 := tx * (1 - ty)
+	w01 := (1 - tx) * ty
+	w11 := tx * ty
+
+	i00 := y0*fb.W + x0
+	i10 := y0*fb.W + x1
+	i01 := y1*fb.W + x0
+	i11 := y1*fb.W + x1
+
+	if hasFlow {
+		flowX = fb.FlowX[i00]*w00 + fb.FlowX[i10]*w10 + fb.FlowX[i01]*w01 + fb.FlowX[i11]*w11
+		flowY = fb.FlowY[i00]*w00 + fb.FlowY[i10]*w10 + fb.FlowY[i01]*w01 + fb.FlowY[i11]*w11
+	}
+	if hasAccent {
+		accent = fb.Accent[i00]*w00 + fb.Accent[i10]*w10 + fb.Accent[i01]*w01 + fb.Accent[i11]*w11
+	}
+	if hasDepth {
+		depth = fb.Depth[i00]*w00 + fb.Depth[i10]*w10 + fb.Depth[i01]*w01 + fb.Depth[i11]*w11
+	}
+	return flowX, flowY, accent, depth
 }
 
 func (r *Renderer) writeFG(c rgb8) {

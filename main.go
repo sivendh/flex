@@ -14,7 +14,7 @@ import (
 func main() {
 	modeFlag := flag.String("mode", "auto", "render mode: auto, hd (kitty pixels), quad (2x2), braille (2x4), halfblock, color-ascii, flow-ascii, mono")
 	layoutFlag := flag.String("layout", "auto", "layout: auto, side, bottom")
-	fxFlag := flag.String("fx", "ripple", "effect: ripple, swirl, wave, kaleido, glitch, shatter, pixelate, chroma, shimmer, pulse, scanline, still")
+	fxFlag := flag.String("fx", "auto", "effect: auto (picked from cover stats), ripple, flow, contours, accent, relief, swirl, wave, kaleido, glitch, shatter, pixelate, chroma, shimmer, pulse, scanline, still")
 	fxStrengthFlag := flag.Float64("fx-strength", 1.0, "effect intensity multiplier (0.25-2.0)")
 	fxCycleFlag := flag.Float64("fx-cycle", 0, "auto-cycle effects every N seconds (0 = off; toggle with 'a')")
 	specFlag := flag.String("spec", "bars", "spectrum style: bars, mirror, wave, off")
@@ -49,9 +49,14 @@ func main() {
 	if !ok {
 		fatalf("unknown -layout %q (valid: auto, side, bottom)", *layoutFlag)
 	}
-	fx, ok := ParseFXMode(*fxFlag)
-	if !ok {
-		fatalf("unknown -fx %q (valid: ripple, swirl, wave, kaleido, glitch, shatter, pixelate, chroma, shimmer, pulse, scanline, still)", *fxFlag)
+	autoFX := strings.EqualFold(strings.TrimSpace(*fxFlag), "auto")
+	fx := FXFlow
+	if !autoFX {
+		var ok bool
+		fx, ok = ParseFXMode(*fxFlag)
+		if !ok {
+			fatalf("unknown -fx %q (valid: auto, ripple, flow, contours, accent, relief, swirl, wave, kaleido, glitch, shatter, pixelate, chroma, shimmer, pulse, scanline, still)", *fxFlag)
+		}
 	}
 	spec, ok := ParseSpectrumMode(*specFlag)
 	if !ok {
@@ -76,6 +81,16 @@ func main() {
 		}
 	} else {
 		cover = NewDemoCover()
+	}
+
+	fxNotice := ""
+	if autoFX {
+		var ok bool
+		fx, ok = ParseFXMode(cover.SuggestFXName())
+		if !ok {
+			fx = FXFlow
+		}
+		fxNotice = fmt.Sprintf("auto fx (%d/%d): %s", int(fx)+1, int(fxCount), fx.String())
 	}
 
 	audioPath := *audioFlag
@@ -137,11 +152,20 @@ func main() {
 	if autoMode {
 		if term.DetectKittyGraphics() {
 			cfg.Mode = ModeHD
-			cfg.Notice = "auto: hd pixel mode (press m to switch)"
+			cfg.Notice = "auto: hd pixel mode"
 		} else {
 			cfg.Mode = ModeQuad
-			cfg.Notice = "auto: 2x2 quad mode (press m/3 for braille)"
+			cfg.Notice = "auto: 2x2 quad mode"
 		}
+		if autoFX {
+			cfg.Notice += " · " + fxNotice
+		} else if cfg.Mode == ModeHD {
+			cfg.Notice += " (press m to switch)"
+		} else {
+			cfg.Notice += " (press m/3 for braille)"
+		}
+	} else if autoFX {
+		cfg.Notice = fxNotice
 	}
 
 	var src AudioSource
