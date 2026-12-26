@@ -67,7 +67,9 @@ install -Dm755 flex ~/.local/bin/flex
 |---|---|---|
 | `-mode` | `auto` | `auto`, `hd`, `quad`, `braille`, `halfblock`, `color-ascii`, `flow-ascii`, `mono` |
 | `-layout` | `auto` | `auto` (side-by-side on wide terminals), `side`, `bottom` |
-| `-fx` | `ripple` | `ripple`, `shimmer`, `chroma`, `pulse`, `scanline`, `still` |
+| `-fx` | `ripple` | `ripple`, `swirl`, `wave`, `kaleido`, `glitch`, `shatter`, `pixelate`, `chroma`, `shimmer`, `pulse`, `scanline`, `still` |
+| `-fx-strength` | `1.0` | Effect intensity multiplier (`0.25`–`2.0`) |
+| `-fx-cycle` | `0` (off) | Auto-cycle animated effects every `N` seconds (toggle with `a`) |
 | `-spec` | `bars` | `bars`, `mirror`, `wave`, `off` |
 | `-theme` | `cover` | `cover`, `vivid`, `synthwave`, `emerald`, `amber` |
 | `-audio` | `""` | Audio file to decode/play and sync the visualizer to |
@@ -89,7 +91,9 @@ install -Dm755 flex ~/.local/bin/flex
 
 - `m` or `1`–`7`: switch render mode (`1` hd, `2` quad, `3` braille, `4` halfblock, `5` color-ascii, `6` flow-ascii, `7` mono)
 - `v`: cycle layout (`auto`, `side`, `bottom`)
-- `e`: cycle animation effect (`ripple`, `shimmer`, `chroma`, `pulse`, `scanline`, `still`)
+- `e` / `E`: cycle animation effect forward / backward (12 effects: `ripple`, `swirl`, `wave`, `kaleido`, `glitch`, `shatter`, `pixelate`, `chroma`, `shimmer`, `pulse`, `scanline`, `still`)
+- `a`: toggle auto-cycling through animated effects (every 6s by default, or `-fx-cycle N`)
+- `[` / `]`: decrease / increase effect intensity (`0.25`–`2.0`)
 - `s`: cycle spectrum style (`bars`, `mirror`, `wave`, `off`)
 - `c`: cycle color theme (`cover`, `vivid`, `synthwave`, `emerald`, `amber`)
 - `b`: toggle aspect-fit vs edge-to-edge fill crop

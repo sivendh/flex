@@ -145,18 +145,67 @@ func TestLoadRealCoverImage(t *testing.T) {
 		t.Fatal("interactive frame missing synchronized output markers")
 	}
 
-	// HD Kitty frame encodes valid PNG RGBA buffer.
-	hdImg := r.RenderHDFrame(120, 32, 0.5, state, RenderConfig{
-		Mode:       ModeHD,
-		Layout:     LayoutAuto,
-		FX:         FXRipple,
-		Spectrum:   SpecBars,
-		Contrast:   1.18,
-		Saturation: 1.32,
-		Gamma:      1.06,
-		CellAspect: 0.5,
-	})
-	if hdImg.Bounds().Dx() < 120 || hdImg.Bounds().Dy() < 120 {
-		t.Fatalf("HD frame unexpectedly small: %dx%d", hdImg.Bounds().Dx(), hdImg.Bounds().Dy())
+	// Verify every FX produces valid, distinct behavior on the real cover image.
+	seen := make(map[string]FXMode)
+	for fx := FXMode(0); fx < fxCount; fx++ {
+		hdImg := r.RenderHDFrame(120, 32, 0.85, state, RenderConfig{
+			Mode:       ModeHD,
+			Layout:     LayoutAuto,
+			FX:         fx,
+			FXStrength: 1.0,
+			Spectrum:   SpecBars,
+			Contrast:   1.18,
+			Saturation: 1.32,
+			Gamma:      1.06,
+			CellAspect: 0.5,
+		})
+		if hdImg.Bounds().Dx() < 120 || hdImg.Bounds().Dy() < 120 {
+			t.Fatalf("HD frame unexpectedly small for fx=%s: %dx%d", fx, hdImg.Bounds().Dx(), hdImg.Bounds().Dy())
+		}
+		// Sample a small fingerprint across the image so distinct effects actually differ.
+		var fp strings.Builder
+		for y := 0; y < hdImg.Bounds().Dy(); y += 24 {
+			for x := 0; x < hdImg.Bounds().Dx(); x += 24 {
+				c := hdImg.RGBAAt(x, y)
+				fp.WriteByte(c.R)
+				fp.WriteByte(c.G)
+				fp.WriteByte(c.B)
+			}
+		}
+		key := fp.String()
+		if prev, dup := seen[key]; dup {
+			t.Fatalf("fx=%s produced identical frame to fx=%s", fx, prev)
+		}
+		seen[key] = fx
+	}
+}
+
+func TestFXHelpersAndAliases(t *testing.T) {
+	if got := mirror01(-0.25); math.Abs(float64(got-0.25)) > 1e-5 {
+		t.Fatalf("mirror01(-0.25) = %f, want 0.25", got)
+	}
+	if got := mirror01(1.3); math.Abs(float64(got-0.7)) > 1e-5 {
+		t.Fatalf("mirror01(1.3) = %f, want 0.7", got)
+	}
+	if got := mirror01(2.2); math.Abs(float64(got-0.2)) > 1e-5 {
+		t.Fatalf("mirror01(2.2) = %f, want 0.2", got)
+	}
+	cases := map[string]FXMode{
+		"ripple": FXRipple, "circle": FXRipple,
+		"swirl": FXSwirl, "vortex": FXSwirl,
+		"wave": FXWave, "liquid": FXWave,
+		"kaleido": FXKaleido, "mirror": FXKaleido,
+		"glitch": FXGlitch, "vhs": FXGlitch,
+		"shatter": FXShatter, "tiles": FXShatter,
+		"pixelate": FXPixelate, "mosaic": FXPixelate,
+		"chroma": FXChroma, "prism": FXChroma,
+		"shimmer": FXShimmer, "aurora": FXShimmer,
+		"pulse": FXPulse, "scanline": FXScanline, "still": FXStill,
+	}
+	for name, want := range cases {
+		got, ok := ParseFXMode(name)
+		if !ok || got != want {
+			t.Fatalf("ParseFXMode(%q) = (%v, %v), want (%v, true)", name, got, ok, want)
+		}
 	}
 }

@@ -104,8 +104,14 @@ type FXMode int
 
 const (
 	FXRipple FXMode = iota
-	FXShimmer
+	FXSwirl
+	FXWave
+	FXKaleido
+	FXGlitch
+	FXShatter
+	FXPixelate
 	FXChroma
+	FXShimmer
 	FXPulse
 	FXScanline
 	FXStill
@@ -116,10 +122,22 @@ func (f FXMode) String() string {
 	switch f {
 	case FXRipple:
 		return "ripple"
-	case FXShimmer:
-		return "shimmer"
+	case FXSwirl:
+		return "swirl"
+	case FXWave:
+		return "wave"
+	case FXKaleido:
+		return "kaleido"
+	case FXGlitch:
+		return "glitch"
+	case FXShatter:
+		return "shatter"
+	case FXPixelate:
+		return "pixelate"
 	case FXChroma:
 		return "chroma"
+	case FXShimmer:
+		return "shimmer"
 	case FXPulse:
 		return "pulse"
 	case FXScanline:
@@ -133,13 +151,25 @@ func (f FXMode) String() string {
 
 func ParseFXMode(s string) (FXMode, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "ripple", "wave":
+	case "ripple", "circle", "ring", "rings":
 		return FXRipple, true
-	case "shimmer", "glow":
-		return FXShimmer, true
-	case "chroma", "glitch", "rgb":
+	case "swirl", "vortex", "spiral", "whirl", "twist":
+		return FXSwirl, true
+	case "wave", "waves", "liquid", "silk", "ocean":
+		return FXWave, true
+	case "kaleido", "kaleidoscope", "mirror", "radial":
+		return FXKaleido, true
+	case "glitch", "vhs", "tear", "slice":
+		return FXGlitch, true
+	case "shatter", "tile", "tiles", "grid":
+		return FXShatter, true
+	case "pixelate", "mosaic", "pixel", "blocks":
+		return FXPixelate, true
+	case "chroma", "rgb", "prism":
 		return FXChroma, true
-	case "pulse", "beat":
+	case "shimmer", "aurora", "glow":
+		return FXShimmer, true
+	case "pulse", "beat", "zoom":
 		return FXPulse, true
 	case "scanline", "crt":
 		return FXScanline, true
@@ -222,6 +252,7 @@ type RenderConfig struct {
 	Mode       RenderMode
 	Layout     LayoutMode
 	FX         FXMode
+	FXStrength float32 // effect intensity multiplier (default 1.0)
 	Spectrum   SpectrumMode
 	Theme      ColorTheme
 	Fill       bool
@@ -709,6 +740,10 @@ func (r *Renderer) sampleFX(u, v float32, t float64, audio AudioState, cfg Rende
 	fb := r.fb
 	su, sv := u, v
 	fx := cfg.FX
+	str := cfg.FXStrength
+	if str <= 0 {
+		str = 1.0
+	}
 	bass := audio.Bass
 	beat := audio.Beat
 	mid := audio.Mid
@@ -719,76 +754,241 @@ func (r *Renderer) sampleFX(u, v float32, t float64, audio AudioState, cfg Rende
 	dy := v - r.focalCropY
 	dist := float32(math.Sqrt(float64(dx*dx + dy*dy)))
 	glow := float32(0)
+	var tint RGB
+	var seam float32 = 1.0
+	useMirror := false
+	chromaSplit := float32(0)
+	chromaDirX, chromaDirY := float32(1.0), float32(0.0)
+	crtDark := float32(1.0)
 
 	switch fx {
 	case FXRipple:
 		wave := float32(math.Sin(float64(dist*26.0) - t*4.2))
 		falloff := float32(math.Exp(float64(-dist * 1.15)))
-		amp := (0.0045 + 0.011*bass + 0.007*beat) * falloff
+		amp := (0.005 + 0.012*bass + 0.008*beat) * falloff * str
 		if dist > 1e-4 {
 			nx := dx / dist
 			ny := dy / dist
 			su -= (nx / screenAspect) * wave * amp
 			sv -= ny * wave * amp
 		}
-		glow = (wave*0.5+0.5)*falloff*(0.06+0.12*beat+0.07*bass) - 0.03*falloff
+		glow = ((wave*0.5+0.5)*falloff*(0.07+0.13*beat+0.08*bass) - 0.03*falloff) * str
+
+	case FXSwirl:
+		// Oscillating psychedelic whirlpool twist centered between image center and focal point.
+		useMirror = true
+		cx := 0.5 + (r.focalCropX-0.5)*0.35
+		cy := 0.5 + (r.focalCropY-0.5)*0.35
+		sdx := (u - cx) * screenAspect
+		sdy := v - cy
+		sdist := float32(math.Sqrt(float64(sdx*sdx + sdy*sdy)))
+		angle := math.Atan2(float64(sdy), float64(sdx))
+		falloff := math.Exp(float64(-sdist * 2.15))
+		twist := falloff * (1.25*math.Sin(t*1.15) + 0.65*float64(bass) + 0.45*float64(beat)) * float64(str)
+		newAngle := angle + twist
+		pull := 1.0 - float32(falloff)*0.07*beat*str
+		rad := sdist * pull
+		su = cx + (rad*float32(math.Cos(newAngle)))/screenAspect
+		sv = cy + rad*float32(math.Sin(newAngle))
+		glow = float32(falloff) * (0.06 + 0.14*beat + 0.08*bass) * str
+
+	case FXWave:
+		// Full-frame flowing silk/ocean waves across both axes (no round circle center).
+		useMirror = true
+		amp := (0.014 + 0.024*bass + 0.016*beat) * str
+		wx := float32(math.Sin(float64(v*11.0) - t*3.6))
+		wy := float32(math.Cos(float64(u*9.0) - t*2.7))
+		su = u + wx*amp
+		sv = v + wy*amp*0.72
+		crest := 0.5*wx + 0.5*wy
+		glow = crest * (0.07 + 0.10*mid + 0.07*beat) * str
+
+	case FXKaleido:
+		// Rotating 6-fold mirrored radial kaleidoscope centered on image, aimed at the cover's hero focal point.
+		useMirror = true
+		cdx := (u - 0.5) * screenAspect
+		cdy := v - 0.5
+		cdist := float32(math.Sqrt(float64(cdx*cdx + cdy*cdy)))
+		angle := math.Atan2(float64(cdy), float64(cdx)) + t*0.32*float64(str)
+		const sector = math.Pi / 3.0 // 60 degrees -> 6-fold symmetry
+		folded := math.Mod(angle, sector)
+		if folded < 0 {
+			folded += sector
+		}
+		if folded > sector*0.5 {
+			folded = sector - folded
+		}
+		// Aim wedge center directly along vector from image center toward the focal point so the hero repeats in every petal.
+		heroAngle := math.Atan2(float64(r.focalCropY-0.5), float64((r.focalCropX-0.5)*screenAspect))
+		sampleAngle := heroAngle + (folded - sector*0.25)
+		zoom := float32(0.95 - 0.12*bass - 0.07*beat)
+		rad := cdist * zoom
+		su = 0.5 + (rad*float32(math.Cos(sampleAngle)))/screenAspect
+		sv = 0.5 + rad*float32(math.Sin(sampleAngle))
+		glow = (0.05 + 0.12*beat) * float32(math.Exp(float64(-cdist*1.15))) * str
+
+	case FXGlitch:
+		// Horizontal VHS slice tears, block jitter, and beat-reactive RGB separation.
+		tick := int(math.Floor(t * 13.0))
+		band := int(math.Floor(float64(v * 18.0)))
+		h1 := hash2(band, tick)
+		// More slices activate during beats/bass.
+		thresh := float32(0.72 - 0.28*beat - 0.18*bass)
+		if h1 > thresh {
+			shift := (hash2(band+31, tick)*2.0 - 1.0) * (0.045 + 0.09*beat + 0.04*bass) * str
+			su = u + shift
+			useMirror = true
+			chromaSplit = (0.010 + 0.028*beat + 0.012*bass) * str
+			chromaDirX = 1.0 / screenAspect
+			chromaDirY = 0.0
+			glow = (0.05 + 0.10*beat) * str
+		} else if hash2(int(v*54.0), tick+7) > 0.94-0.06*treb {
+			// Fine horizontal static tear line.
+			glow = 0.16 * str
+			su = u + (hash2(band+9, tick)-0.5)*0.02*str
+		}
+		// Subtle vertical roll snap on strong beat hits.
+		if beat > 0.65 && hash2(3, tick) > 0.55 {
+			sv = float32(math.Mod(float64(v)+0.04*float64(str), 1.0))
+		}
+
+	case FXShatter:
+		// Audio-reactive 8x8 tile grid breathing independently with frequency bands.
+		const gridN = 8
+		tx := clampInt(int(u*gridN), 0, gridN-1)
+		ty := clampInt(int(v*gridN), 0, gridN-1)
+		lu := u*gridN - float32(tx)
+		lv := v*gridN - float32(ty)
+		var energy float32 = audio.Energy
+		if len(audio.Bands) > 0 {
+			bIdx := (tx * len(audio.Bands)) / gridN
+			if bIdx >= len(audio.Bands) {
+				bIdx = len(audio.Bands) - 1
+			}
+			energy = audio.Bands[bIdx]
+		}
+		phase := float32(tx)*0.75 + float32(ty)*1.15
+		bobX := float32(math.Sin(t*2.4+float64(phase))) * (0.012 + 0.022*energy) * str
+		bobY := float32(math.Cos(t*2.0+float64(phase))) * (0.012 + 0.022*energy) * str
+		tileZoom := float32(1.0 + (0.24*energy+0.14*beat)*str)
+		su = (float32(tx)+0.5+(lu-0.5)*tileZoom)/gridN + bobX
+		sv = (float32(ty)+0.5+(lv-0.5)*tileZoom)/gridN + bobY
+		useMirror = true
+		// Crisp bevel seam between tiles.
+		edgeDist := minFloat(minFloat(lu, 1.0-lu), minFloat(lv, 1.0-lv))
+		if edgeDist < 0.08 {
+			seam = 0.54 + (edgeDist/0.08)*0.46
+		}
+		glow = (energy*0.10 + beat*0.06) * str
+
+	case FXPixelate:
+		// Dynamic mosaic resolution pulsing cleanly with beat & smooth wave.
+		pulse := float32(0.5+0.5*math.Sin(t*1.6))*0.55 + 0.45*beat
+		cellsX := float32(42.0 - 28.0*clamp01(pulse*str))
+		if cellsX < 8.0 {
+			cellsX = 8.0
+		}
+		cellsY := cellsX / screenAspect
+		if cellsY < 6.0 {
+			cellsY = 6.0
+		}
+		su = (float32(math.Floor(float64(u*cellsX))) + 0.5) / cellsX
+		sv = (float32(math.Floor(float64(v*cellsY))) + 0.5) / cellsY
+		glow = 0.06 * beat * str
+
+	case FXChroma:
+		// Stronger radial prismatic RGB split radiating outward from focal point.
+		zoom := float32(1.0 - (0.045*bass+0.04*beat)*str)
+		su = r.focalCropX + (u-r.focalCropX)*zoom
+		sv = r.focalCropY + (v-r.focalCropY)*zoom
+		chromaSplit = (0.010 + 0.028*beat + 0.014*bass) * str
+		if dist > 1e-4 {
+			chromaDirX = dx / dist / screenAspect
+			chromaDirY = dy / dist
+		} else {
+			chromaDirX, chromaDirY = 1.0/screenAspect, 0.25
+		}
+		glow = 0.06 * beat * str
 
 	case FXShimmer:
-		diag := float32(math.Sin(float64((u*1.1+v*0.7)*14.0) - t*3.4))
-		spark := float32(math.Cos(float64((u*0.6-v*1.2)*20.0) + t*2.1))
-		glow = 0.08*diag*(0.4+0.8*mid) + 0.05*spark*treb
-		zoom := float32(1.0 - 0.025*bass - 0.02*beat)
+		// Vivid traveling iridescent aurora ribbons sweeping diagonally across the cover.
+		diag := float32(math.Sin(float64((u*1.1+v*0.7)*13.0) - t*3.4))
+		spark := float32(math.Cos(float64((u*0.6-v*1.2)*19.0) + t*2.3))
+		amp := (0.14*diag*(0.45+0.75*mid) + 0.08*spark*treb) * str
+		glow = amp
+		// Iridescent color shift along ribbon crests.
+		if amp > 0 {
+			tint.R = amp * (0.45 + 0.35*float32(math.Sin(t*1.4+float64(u*4.0))))
+			tint.G = amp * (0.20 + 0.25*float32(math.Sin(t*1.4+float64(u*4.0)+2.1)))
+			tint.B = amp * (0.50 + 0.35*float32(math.Sin(t*1.4+float64(u*4.0)+4.2)))
+		}
+		zoom := float32(1.0 - (0.03*bass+0.02*beat)*str)
 		su = r.focalCropX + (u-r.focalCropX)*zoom
 		sv = r.focalCropY + (v-r.focalCropY)*zoom
 
 	case FXPulse:
-		zoom := float32(1.0 - 0.065*bass - 0.055*beat)
+		// Punchy heartbeat zoom + focal spotlight bloom + rhythmic vignette.
+		zoom := float32(1.0 - (0.11*bass+0.09*beat)*str)
 		su = r.focalCropX + (u-r.focalCropX)*zoom
 		sv = r.focalCropY + (v-r.focalCropY)*zoom
-		vignette := float32(math.Exp(float64(-dist * dist * 1.8)))
-		glow = (0.08 + 0.22*beat + 0.1*bass) * vignette
-
-	case FXChroma:
-		zoom := float32(1.0 - 0.03*bass - 0.03*beat)
-		su = r.focalCropX + (u-r.focalCropX)*zoom
-		sv = r.focalCropY + (v-r.focalCropY)*zoom
+		spotlight := float32(math.Exp(float64(-dist * dist * 1.9)))
+		glow = ((0.10+0.28*beat+0.12*bass)*spotlight - 0.14*(1.0-spotlight)*bass) * str
 
 	case FXScanline:
-		bar := float32(math.Exp(-math.Pow(float64(v-float32(math.Mod(t*0.32, 1.2)-0.1)), 2) * 32.0))
-		glow = bar * (0.12 + 0.14*mid)
-		su += float32(math.Sin(float64(v*60.0)-t*8.0)) * 0.002 * (0.3 + bass)
+		// Subtle CRT barrel curvature + bright rolling phosphor sweep + crisp scanlines.
+		cx := u - 0.5
+		cy := v - 0.5
+		r2 := cx*cx + cy*cy
+		curve := float32(1.0) + r2*0.26*str
+		su = 0.5 + cx*curve + float32(math.Sin(float64(v*54.0)-t*8.5))*0.004*(0.35+bass)*str
+		sv = 0.5 + cy*curve
+		if su < 0 || su > 1 || sv < 0 || sv > 1 {
+			crtDark = 0.12
+		}
+		barPos := float32(math.Mod(t*0.36, 1.2) - 0.1)
+		bar := float32(math.Exp(-math.Pow(float64(v-barPos), 2) * 28.0))
+		glow = bar * (0.20 + 0.18*mid) * str
+	}
+
+	if useMirror {
+		su = mirror01(su)
+		sv = mirror01(sv)
 	}
 
 	c, gx, gy, mag = sampleBilinear(fb, su, sv)
 
-	if fx == FXChroma {
-		split := float32(0.004 + 0.016*beat + 0.009*bass)
-		dirX := float32(1.0)
-		dirY := float32(0.25)
-		if dist > 1e-4 {
-			dirX = dx / dist / screenAspect
-			dirY = dy / dist
+	if chromaSplit > 0 {
+		ru, rv := su-chromaDirX*chromaSplit, sv-chromaDirY*chromaSplit
+		bu, bv := su+chromaDirX*chromaSplit, sv+chromaDirY*chromaSplit
+		if useMirror {
+			ru, rv = mirror01(ru), mirror01(rv)
+			bu, bv = mirror01(bu), mirror01(bv)
 		}
-		cr, _, _, _ := sampleBilinear(fb, su-dirX*split, sv-dirY*split)
-		cb, _, _, _ := sampleBilinear(fb, su+dirX*split, sv+dirY*split)
+		cr, _, _, _ := sampleBilinear(fb, ru, rv)
+		cb, _, _, _ := sampleBilinear(fb, bu, bv)
 		c.R = cr.R
 		c.B = cb.B
-		glow = 0.05 * beat
 	}
 
 	if fx == FXScanline {
-		scan := float32(0.84 + 0.16*math.Sin(float64(v*float32(r.artRows)*math.Pi)))
-		c.R *= scan
-		c.G *= scan
-		c.B *= scan
+		scan := float32(0.84 + 0.16*math.Sin(float64(v*float32(r.artRows)*2.0*math.Pi)))
+		c.R *= scan * crtDark
+		c.G *= scan * crtDark
+		c.B *= scan * crtDark
+	}
+
+	if seam < 1.0 {
+		c.R *= seam
+		c.G *= seam
+		c.B *= seam
 	}
 
 	if glow != 0 {
 		scale := 1.0 + glow
 		if glow > 0 {
-			c.R = clamp01(c.R*scale + glow*0.18)
-			c.G = clamp01(c.G*scale + glow*0.18)
-			c.B = clamp01(c.B*scale + glow*0.22)
+			c.R = clamp01(c.R*scale + glow*0.18 + tint.R)
+			c.G = clamp01(c.G*scale + glow*0.18 + tint.G)
+			c.B = clamp01(c.B*scale + glow*0.22 + tint.B)
 		} else {
 			c.R = clamp01(c.R * scale)
 			c.G = clamp01(c.G * scale)
@@ -799,6 +999,33 @@ func (r *Renderer) sampleFX(u, v float32, t float64, audio AudioState, cfg Rende
 	c = r.gradeColor(c, t, cfg)
 	lum = 0.2126*c.R + 0.7152*c.G + 0.0722*c.B
 	return c, lum, gx, gy, mag
+}
+
+// mirror01 reflects normalized coordinates seamlessly back into [0, 1].
+func mirror01(v float32) float32 {
+	m := math.Mod(float64(v), 2.0)
+	if m < 0 {
+		m += 2.0
+	}
+	if m > 1.0 {
+		m = 2.0 - m
+	}
+	return float32(m)
+}
+
+// hash2 returns a fast deterministic pseudo-random float32 in [0, 1).
+func hash2(a, b int) float32 {
+	h := uint32(a)*374761393 + uint32(b)*668265263
+	h = (h ^ (h >> 13)) * 1274126177
+	h ^= h >> 16
+	return float32(h&0xFFFF) / 65536.0
+}
+
+func minFloat(a, b float32) float32 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (r *Renderer) gradeColor(c RGB, t float64, cfg RenderConfig) RGB {
@@ -1220,11 +1447,11 @@ func (r *Renderer) renderSidePanelRow(row, rows int, audio AudioState, cfg Rende
 
 	case rel == footerStart+2:
 		r.buf.WriteString(dim)
-		r.buf.WriteString(truncateRunes("m/1-7:mode e:fx s:spec", w))
+		r.buf.WriteString(truncateRunes("m/1-7:mode e/E:fx a:auto [/]:amt", w))
 
 	case rel == footerStart+3:
 		r.buf.WriteString(dim)
-		r.buf.WriteString(truncateRunes("v:layout c:theme l:live q:quit", w))
+		r.buf.WriteString(truncateRunes("s:spec v:layout c:theme q:quit", w))
 	}
 }
 
@@ -1564,7 +1791,7 @@ func (r *Renderer) renderHUD(cols int, audio AudioState, cfg RenderConfig) {
 		title += " · " + audio.Status
 	}
 
-	right := fmt.Sprintf("[%s] [%s] [%s]  m:mode e:fx s:spec v:layout l:live q:quit",
+	right := fmt.Sprintf("[%s] [%s] [%s]  m:mode e/E:fx a:auto s:spec q:quit",
 		cfg.Mode.String(), cfg.FX.String(), cfg.Spectrum.String())
 
 	rightLen := utf8.RuneCountInString(right)

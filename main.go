@@ -14,7 +14,9 @@ import (
 func main() {
 	modeFlag := flag.String("mode", "auto", "render mode: auto, hd (kitty pixels), quad (2x2), braille (2x4), halfblock, color-ascii, flow-ascii, mono")
 	layoutFlag := flag.String("layout", "auto", "layout: auto, side, bottom")
-	fxFlag := flag.String("fx", "ripple", "effect: ripple, shimmer, chroma, pulse, scanline, still")
+	fxFlag := flag.String("fx", "ripple", "effect: ripple, swirl, wave, kaleido, glitch, shatter, pixelate, chroma, shimmer, pulse, scanline, still")
+	fxStrengthFlag := flag.Float64("fx-strength", 1.0, "effect intensity multiplier (0.25-2.0)")
+	fxCycleFlag := flag.Float64("fx-cycle", 0, "auto-cycle effects every N seconds (0 = off; toggle with 'a')")
 	specFlag := flag.String("spec", "bars", "spectrum style: bars, mirror, wave, off")
 	themeFlag := flag.String("theme", "cover", "color theme: cover, vivid, synthwave, emerald, amber")
 	audioFlag := flag.String("audio", "", "audio file to decode/play and sync visualizer to")
@@ -49,7 +51,7 @@ func main() {
 	}
 	fx, ok := ParseFXMode(*fxFlag)
 	if !ok {
-		fatalf("unknown -fx %q (valid: ripple, shimmer, chroma, pulse, scanline, still)", *fxFlag)
+		fatalf("unknown -fx %q (valid: ripple, swirl, wave, kaleido, glitch, shatter, pixelate, chroma, shimmer, pulse, scanline, still)", *fxFlag)
 	}
 	spec, ok := ParseSpectrumMode(*specFlag)
 	if !ok {
@@ -98,6 +100,7 @@ func main() {
 		Mode:       mode,
 		Layout:     layout,
 		FX:         fx,
+		FXStrength: clampRange(float32(*fxStrengthFlag), 0.25, 2.0),
 		Spectrum:   spec,
 		Theme:      theme,
 		Fill:       *fillFlag,
@@ -202,6 +205,12 @@ func main() {
 	lastFrame := start
 	animTime := 0.0
 	paused := false
+	autoCycle := *fxCycleFlag > 0
+	cycleInterval := time.Duration(*fxCycleFlag * float64(time.Second))
+	if cycleInterval <= 0 {
+		cycleInterval = 6 * time.Second
+	}
+	nextCycle := start.Add(cycleInterval)
 	noticeUntil := time.Time{}
 	if cfg.Notice != "" {
 		noticeUntil = time.Now().Add(3500 * time.Millisecond)
@@ -278,9 +287,26 @@ func main() {
 				case 'v', 'V':
 					cfg.Layout = (cfg.Layout + 1) % layoutCount
 					setNotice("layout: " + cfg.Layout.String())
-				case 'e', 'E':
+				case 'e':
 					cfg.FX = (cfg.FX + 1) % fxCount
-					setNotice("fx: " + cfg.FX.String())
+					setNotice(fmt.Sprintf("fx (%d/%d): %s", int(cfg.FX)+1, int(fxCount), cfg.FX.String()))
+				case 'E':
+					cfg.FX = (cfg.FX - 1 + fxCount) % fxCount
+					setNotice(fmt.Sprintf("fx (%d/%d): %s", int(cfg.FX)+1, int(fxCount), cfg.FX.String()))
+				case 'a', 'A':
+					autoCycle = !autoCycle
+					nextCycle = time.Now().Add(cycleInterval)
+					if autoCycle {
+						setNotice(fmt.Sprintf("fx auto-cycle: on (%.0fs)", cycleInterval.Seconds()))
+					} else {
+						setNotice("fx auto-cycle: off")
+					}
+				case '[':
+					cfg.FXStrength = clampRange(cfg.FXStrength-0.15, 0.25, 2.0)
+					setNotice(fmt.Sprintf("fx strength: %.2f", cfg.FXStrength))
+				case ']':
+					cfg.FXStrength = clampRange(cfg.FXStrength+0.15, 0.25, 2.0)
+					setNotice(fmt.Sprintf("fx strength: %.2f", cfg.FXStrength))
 				case 's', 'S':
 					cfg.Spectrum = (cfg.Spectrum + 1) % specCount
 					setNotice("spectrum: " + cfg.Spectrum.String())
@@ -349,6 +375,12 @@ func main() {
 			}
 			if !paused {
 				animTime += dt
+				if autoCycle && now.After(nextCycle) {
+					// Cycle through animated effects, skipping still.
+					cfg.FX = (cfg.FX + 1) % (fxCount - 1)
+					setNotice(fmt.Sprintf("fx (%d/%d): %s", int(cfg.FX)+1, int(fxCount), cfg.FX.String()))
+					nextCycle = now.Add(cycleInterval)
+				}
 			}
 			if cfg.Notice != "" && now.After(noticeUntil) {
 				cfg.Notice = ""
